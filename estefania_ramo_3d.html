@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <title>ESTEFANIA</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      cursor: grab;
+    }
+    canvas:active { cursor: grabbing; }
+  </style>
+</head>
+<body>
+<canvas id="art"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  const WORD = "ESTEFANIA";
+  const WORD_LEN = 9;
+  const MAX_POINTS = 80000;
+  const SPIN = 0.14;
+  const PHASE = 0.55;
+  const BASE_TILT = 0.28;
+  const INF = 1e9;
+
+  const PAL = {
+    crimson: { base:[0.80,0.07,0.13], deep:[0.32,0.015,0.05], hi:[1.00,0.64,0.68], mid:[0.88,0.16,0.22], center:[0.90,0.42,0.12] },
+    ruby:    { base:[0.70,0.05,0.16], deep:[0.28,0.01,0.07],  hi:[0.98,0.42,0.50], mid:[0.80,0.12,0.22], center:[0.82,0.30,0.10] },
+    dusty:   { base:[0.86,0.50,0.58], deep:[0.46,0.18,0.28],  hi:[1.00,0.86,0.88], mid:[0.78,0.36,0.46], center:[0.90,0.52,0.30] },
+    coral:   { base:[0.92,0.40,0.33], deep:[0.50,0.12,0.12],  hi:[1.00,0.76,0.64], mid:[0.90,0.48,0.36], center:[0.95,0.50,0.20] },
+    ivory:   { base:[0.93,0.86,0.74], deep:[0.55,0.38,0.26],  hi:[1.00,0.98,0.94], mid:[0.88,0.74,0.58], center:[0.90,0.66,0.26] },
+    fuchsia: { base:[0.72,0.10,0.40], deep:[0.30,0.03,0.16],  hi:[0.97,0.50,0.68], mid:[0.78,0.16,0.42], center:[0.86,0.28,0.16] },
+    blush:   { base:[0.90,0.58,0.64], deep:[0.50,0.20,0.30],  hi:[1.00,0.90,0.90], mid:[0.86,0.46,0.54], center:[0.92,0.50,0.28] }
+  };
+
+  const X  = new Float32Array(MAX_POINTS);
+  const Y  = new Float32Array(MAX_POINTS);
+  const Z  = new Float32Array(MAX_POINTS);
+  const NX = new Float32Array(MAX_POINTS);
+  const NY = new Float32Array(MAX_POINTS);
+  const NZ = new Float32Array(MAX_POINTS);
+  const CR = new Float32Array(MAX_POINTS);
+  const CG = new Float32Array(MAX_POINTS);
+  const CB = new Float32Array(MAX_POINTS);
+  const B0 = new Float32Array(MAX_POINTS);
+  const BD = new Float32Array(MAX_POINTS);
+  const AO = new Float32Array(MAX_POINTS);
+  const MAT= new Uint8Array(MAX_POINTS);
+  const GID= new Uint8Array(MAX_POINTS);
+  let N = 0;
+
+  const MAT_PETAL = 0, MAT_CENTER = 1, MAT_STEM = 2, MAT_LEAF = 3, MAT_GLASS = 4, MAT_WATER = 5;
+
+  const groups = [];
+
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerp3(a, b, t) { return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t]; }
+  function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+  function smoother(t) { t = clamp(t, 0, 1); return t * t * t * (t * (t * 6 - 15) + 10); }
+  function appear(t, b0, bd) {
+    if (t < b0) return 0;
+    if (bd <= 1e-6) return 1;
+    const u = (t - b0) / bd;
+    if (u >= 1) return 1;
+    return u * u * (3 - 2 * u);
+  }
+  function hypot3(x, y, z) { return Math.sqrt(x * x + y * y + z * z); }
+  function norm3(x, y, z) {
+    const l = Math.sqrt(x * x + y * y + z * z) || 1;
+    return [x / l, y / l, z / l];
+  }
+  function rotX(p, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c];
+  }
+  function rotY(p, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return [p[0] * c - p[2] * s, p[1], p[0] * s + p[2] * c];
+  }
+  function rotZ(p, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]];
+  }
+  function hash(i, j) {
+    const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  }
+
+  function addPoint(x, y, z, nx, ny, nz, r, g, b, b0, bd, mat, gid, ao) {
+    if (N >= MAX_POINTS) return;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    const i = N++;
+    X[i] = x; Y[i] = y; Z[i] = z;
+    NX[i] = nx / l; NY[i] = ny / l; NZ[i] = nz / l;
+    CR[i] = r; CG[i] = g; CB[i] = b;
+    B0[i] = b0; BD[i] = bd;
+    MAT[i] = mat; GID[i] = gid;
+    AO[i] = ao == null ? 1 : ao;
+  }
+
+  function orient(p, tilt, yaw, rx, ry, rz) {
+    p = rotX(p, tilt);
+    p = rotY(p, yaw);
+    p = rotX(p, rx);
+    p = rotY(p, ry);
+    p = rotZ(p, rz);
+    return p;
+  }
+
+  function petalLocal(u, v, len, wid, curl, pt) {
+    const uu = Math.max(u, 1e-4);
+    const env = Math.pow(Math.sin(Math.PI * Math.pow(uu, 0.82)), 0.62);
+    const notch = 1 - 0.14 * Math.exp(-(v * 3.4) * (v * 3.4)) * Math.pow(uu, 4.2);
+    const x = v * wid * env * notch;
+    const y = u * len;
+    const cup = (v * v) * (0.15 + 0.11 * pt) * len * Math.sin(u * Math.PI);
+    const trough = -0.11 * len * Math.sin(u * Math.PI) * (1 - v * v);
+    const curlZ = -curl * Math.pow(u, 1.48);
+    const ruffle = 0.016 * len * Math.sin(v * Math.PI * 3.2 + u * 6.0) * Math.pow(u, 2.1) * (0.25 + pt);
+    const z = cup + trough + curlZ + ruffle;
+    return [x, y, z];
+  }
+
+  function petalColor(pal, pt, u, v, i) {
+    let c;
+    if (pt < 0.18) {
+      c = lerp3(pal.center, pal.deep, 0.35 + u * 0.4);
+    } else if (pt < 0.55) {
+      c = lerp3(pal.deep, pal.base, (pt - 0.18) / 0.37);
+      c = lerp3(c, pal.mid, u * 0.45);
+    } else {
+      c = lerp3(pal.base, pal.hi, (u * 0.35 + (pt - 0.55) * 0.5) * 0.7);
+      c = lerp3(pal.mid, c, 0.55 + 0.45 * u);
+    }
+    const edge = Math.pow(Math.abs(v), 2.2) * 0.18 * u;
+    c = lerp3(c, pal.hi, edge);
+    const j = (hash(i, 3) - 0.5) * 0.08;
+    return [clamp(c[0] + j, 0, 1), clamp(c[1] + j * 0.5, 0, 1), clamp(c[2] + j * 0.4, 0, 1)];
+  }
+
+  function addRose(fl) {
+    const { x: fx, y: fy, z: fz, s, rx, ry, rz, open, pal, t0, t1, id } = fl;
+    const P = PAL[pal];
+    const nPetals = fl.petals;
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    const dense = !!fl.hero;
+
+    for (let i = 0; i < nPetals; i++) {
+      const pt = i / (nPetals - 1);
+      const yaw = i * golden + ry * 0.25 + Math.sin(i * 12.9898) * 0.10;
+      const tilt = (0.10 + pt * 1.08 * open) + pt * pt * 0.32 * open + Math.sin(i * 7.13) * 0.05;
+      const petalLen = s * (0.20 + 0.42 * Math.pow(pt, 0.72));
+      const petalWid = s * (0.15 + 0.30 * Math.pow(pt, 0.68));
+      const curlAmt = s * (0.72 - pt * 0.22);
+      const attachY = s * (0.015 - 0.045 * pt);
+      const pBirth0 = t0 + (t1 - t0) * pt * 0.70;
+      const pBirth1 = Math.max(0.28, (t1 - t0) * (0.38 - pt * 0.08));
+      const uSteps = dense ? (pt < 0.25 ? 15 : pt < 0.6 ? 21 : 26) : (pt < 0.25 ? 12 : pt < 0.6 ? 17 : 21);
+      const vSteps = dense ? (pt < 0.25 ? 12 : pt < 0.6 ? 18 : 22) : (pt < 0.25 ? 10 : pt < 0.6 ? 15 : 18);
+
+      for (let ui = 0; ui <= uSteps; ui++) {
+        for (let vi = 0; vi <= vSteps; vi++) {
+          const u = ui / uSteps;
+          const v = (vi / vSteps) * 2 - 1;
+          const env = Math.pow(Math.sin(Math.PI * Math.pow(Math.max(u, 1e-4), 0.82)), 0.62);
+          if (Math.abs(v) > env * 0.98 + 0.01) continue;
+
+          const p  = petalLocal(u, v, petalLen, petalWid, curlAmt, pt);
+          const pu = petalLocal(u + 0.012, v, petalLen, petalWid, curlAmt, pt);
+          const pv = petalLocal(u, v + 0.012, petalLen, petalWid, curlAmt, pt);
+          let du = [pu[0] - p[0], pu[1] - p[1], pu[2] - p[2]];
+          let dv = [pv[0] - p[0], pv[1] - p[1], pv[2] - p[2]];
+          let n = [
+            du[1] * dv[2] - du[2] * dv[1],
+            du[2] * dv[0] - du[0] * dv[2],
+            du[0] * dv[1] - du[1] * dv[0]
+          ];
+          p[1] += attachY;
+          n = orient(n, tilt, yaw, rx, ry, rz);
+          const q = orient(p, tilt, yaw, rx, ry, rz);
+          const col = petalColor(P, pt, u, v, i);
+          const edge = Math.pow(Math.max(0, Math.abs(v) / (env + 0.08)), 5.5);
+          const ao = (0.38 + 0.62 * Math.pow(u, 0.48)) * (0.52 + 0.48 * pt) * (1 - 0.22 * edge);
+          addPoint(q[0] + fx, q[1] + fy, q[2] + fz, n[0], n[1], n[2], col[0], col[1], col[2], pBirth0, pBirth1, MAT_PETAL, id, ao);
+        }
+      }
+    }
+
+    const cN = dense ? 520 : 280;
+    for (let i = 0; i < cN; i++) {
+      const a = hash(i, id + 1) * Math.PI * 2;
+      const r = Math.sqrt(hash(i, id + 2)) * s * 0.085;
+      const h = (1 - (r / (s * 0.085)) * (r / (s * 0.085))) * s * 0.07;
+      const px = r * Math.cos(a), pz = r * Math.sin(a), py = h;
+      const p = orient([px, py, pz], 0.15, 0, rx, ry, rz);
+      const n = orient([px, 0.6, pz], 0.15, 0, rx, ry, rz);
+      const gold = lerp3(P.center, [1, 0.78, 0.28], hash(i, 9) * 0.5);
+      addPoint(p[0] + fx, p[1] + fy + s * 0.02, p[2] + fz, n[0], n[1], n[2], gold[0], gold[1], gold[2], t0, (t1 - t0) * 0.35, MAT_CENTER, id, 1);
+    }
+
+    const stam = dense ? 36 : 22;
+    for (let i = 0; i < stam; i++) {
+      const a = i * 0.7 + hash(i, 20);
+      const len = s * (0.06 + hash(i, 21) * 0.05);
+      const steps = 5;
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;
+        const px = Math.cos(a) * u * s * 0.04;
+        const pz = Math.sin(a) * u * s * 0.04;
+        const py = u * len;
+        const p = orient([px, py, pz], 0.25, 0, rx, ry, rz);
+        const tip = k === steps;
+        const col = tip ? lerp3(P.center, [1, 0.85, 0.35], 0.6) : lerp3(P.deep, P.center, 0.4);
+        addPoint(p[0] + fx, p[1] + fy + s * 0.02, p[2] + fz, p[0], 0.4, p[2], col[0], col[1], col[2], t0 + 0.05, 0.3, MAT_CENTER, id, 1);
+      }
+    }
+  }
+
+  function bezier(p0, p1, p2, p3, t) {
+    const u = 1 - t, u2 = u * u, t2 = t * t;
+    return [
+      u2 * u * p0[0] + 3 * u2 * t * p1[0] + 3 * u * t2 * p2[0] + t2 * t * p3[0],
+      u2 * u * p0[1] + 3 * u2 * t * p1[1] + 3 * u * t2 * p2[1] + t2 * t * p3[1],
+      u2 * u * p0[2] + 3 * u2 * t * p1[2] + 3 * u * t2 * p2[2] + t2 * t * p3[2]
+    ];
+  }
+  function bezierT(p0, p1, p2, p3, t) {
+    const a = [3 * (p1[0] - p0[0]), 3 * (p1[1] - p0[1]), 3 * (p1[2] - p0[2])];
+    const b = [3 * (p2[0] - p1[0]), 3 * (p2[1] - p1[1]), 3 * (p2[2] - p1[2])];
+    const c = [3 * (p3[0] - p2[0]), 3 * (p3[1] - p2[1]), 3 * (p3[2] - p2[2])];
+    const u = 1 - t;
+    return [
+      u * u * a[0] + 2 * u * t * b[0] + t * t * c[0],
+      u * u * a[1] + 2 * u * t * b[1] + t * t * c[1],
+      u * u * a[2] + 2 * u * t * b[2] + t * t * c[2]
+    ];
+  }
+
+  function addStemAndLeaves(fl) {
+    const { x: fx, y: fy, z: fz, s, t0, t1, id } = fl;
+    const top = [fx * 0.92, fy - s * 0.10, fz * 0.92];
+    const neck = [fx * 0.10, -0.36, fz * 0.10];
+    const bow = 1.07;
+    const p0 = top;
+    const p1 = [fx * bow * 0.85, lerp(top[1], neck[1], 0.28), fz * bow * 0.85];
+    const p2 = [fx * 0.42, lerp(top[1], neck[1], 0.72), fz * 0.42];
+    const p3 = neck;
+    const lenSteps = 56;
+    const radSteps = 10;
+    const rTop = 0.036 * (0.85 + s * 0.25);
+    const rBot = 0.022;
+
+    for (let i = 0; i <= lenSteps; i++) {
+      const t = i / lenSteps;
+      const p = bezier(p0, p1, p2, p3, t);
+      const T = bezierT(p0, p1, p2, p3, t);
+      const tn = norm3(T[0], T[1], T[2]);
+      const tmp = Math.abs(tn[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      let B = norm3(tn[1] * tmp[2] - tn[2] * tmp[1], tn[2] * tmp[0] - tn[0] * tmp[2], tn[0] * tmp[1] - tn[1] * tmp[0]);
+      let C = [tn[1] * B[2] - tn[2] * B[1], tn[2] * B[0] - tn[0] * B[2], tn[0] * B[1] - tn[1] * B[0]];
+      const rad = lerp(rTop, rBot, t);
+      const b0 = t0 + (t1 - t0) * 0.15 + t * 0.55;
+      const bd = 0.35;
+      const green = [0.14 + 0.06 * (1 - t), 0.38 - 0.06 * t, 0.16 + 0.02 * t];
+      for (let k = 0; k < radSteps; k++) {
+        const a = (k / radSteps) * Math.PI * 2 + t * 0.4;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const nx = B[0] * ca + C[0] * sa;
+        const ny = B[1] * ca + C[1] * sa;
+        const nz = B[2] * ca + C[2] * sa;
+        addPoint(p[0] + nx * rad, p[1] + ny * rad, p[2] + nz * rad, nx, ny, nz, green[0], green[1], green[2], b0, bd, MAT_STEM, id, 0.9);
+      }
+    }
+
+    const inside = 28;
+    for (let i = 0; i <= inside; i++) {
+      const t = i / inside;
+      const spread = 0.42 * (1 - t * 0.45);
+      const p = [fx * spread, -0.36 - t * 0.88, fz * spread];
+      const rad = 0.028;
+      const b0 = 9.55 + t * 0.85;
+      const green = [0.18, 0.52, 0.20];
+      for (let k = 0; k < 10; k++) {
+        const a = (k / 8) * Math.PI * 2 + t;
+        const nx = Math.cos(a), nz = Math.sin(a);
+        addPoint(p[0] + nx * rad, p[1], p[2] + nz * rad, nx, 0.1, nz, green[0], green[1], green[2], b0, 0.4, MAT_STEM, id, 1);
+      }
+    }
+
+    const leafCount = 2 + (id % 2);
+    for (let L = 0; L < leafCount; L++) {
+      const tAtt = 0.22 + L * 0.28 + hash(id, L) * 0.08;
+      const att = bezier(p0, p1, p2, p3, tAtt);
+      const T = norm3(...bezierT(p0, p1, p2, p3, tAtt));
+      const side = (L + id) % 2 === 0 ? 1 : -1;
+      const tmp = Math.abs(T[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      let sideV = norm3(T[1] * tmp[2] - T[2] * tmp[1], T[2] * tmp[0] - T[0] * tmp[2], T[0] * tmp[1] - T[1] * tmp[0]);
+      sideV = [sideV[0] * side, sideV[1] * side, sideV[2] * side];
+      const up = [0.05 * side, 0.55, 0.1];
+      const len = 0.22 + hash(id, L + 8) * 0.12;
+      const wid = 0.08 + hash(id, L + 9) * 0.04;
+      const yaw = Math.atan2(sideV[0], sideV[2]);
+      const tilt = -0.55 - hash(id, L + 10) * 0.35;
+      const b0 = t0 + (t1 - t0) * 0.45 + L * 0.12;
+      addLeaf(att, len, wid, tilt, yaw, rxOf(sideV), b0, 0.5, id);
+    }
+  }
+
+  function rxOf(v) { return 0; }
+
+  function addLeaf(att, len, wid, tilt, yaw, roll, b0, bd, gid) {
+    const uSteps = 11, vSteps = 7;
+    for (let ui = 0; ui <= uSteps; ui++) {
+      for (let vi = 0; vi <= vSteps; vi++) {
+        const u = ui / uSteps;
+        const v = (vi / vSteps) * 2 - 1;
+        const env = Math.sin(Math.PI * Math.pow(Math.max(u, 1e-4), 0.75));
+        if (Math.abs(v) > env + 0.04) continue;
+        const x = v * wid * env;
+        const y = u * len;
+        const fold = -Math.abs(v) * 0.045;
+        const curve = -0.16 * len * u * u;
+        const p0 = [x, y, fold + curve];
+        const p  = rotZ(rotX(rotY(p0, yaw), tilt), roll * 0.3);
+        const pu = rotZ(rotX(rotY([x, (u + 0.02) * len, fold - 0.16 * len * (u + 0.02) * (u + 0.02)], yaw), tilt), roll * 0.3);
+        const pv = rotZ(rotX(rotY([(v + 0.02) * wid * env, y, -Math.abs(v + 0.02) * 0.045 + curve], yaw), tilt), roll * 0.3);
+        const du = [pu[0] - p[0], pu[1] - p[1], pu[2] - p[2]];
+        const dv = [pv[0] - p[0], pv[1] - p[1], pv[2] - p[2]];
+        const n = [
+          du[1] * dv[2] - du[2] * dv[1],
+          du[2] * dv[0] - du[0] * dv[2],
+          du[0] * dv[1] - du[1] * dv[0]
+        ];
+        const vein = 1 - 0.22 * Math.exp(-(v * v) * 18);
+        const gre = [0.10 * vein, (0.42 + 0.18 * u) * vein, 0.18 * vein];
+        const ao = 0.75 + 0.25 * u;
+        addPoint(p[0] + att[0], p[1] + att[1], p[2] + att[2], n[0], n[1], n[2], gre[0], gre[1], gre[2], b0 + u * 0.15, bd, MAT_LEAF, gid, ao);
+      }
+    }
+  }
+
+  function addFillerLeaf(pos, len, wid, tilt, yaw, b0, gid) {
+    addLeaf(pos, len, wid, tilt, yaw, 0, b0, 0.45, gid);
+  }
+
+  const VASE_KEYS = [
+    [0.00, 0.36],
+    [0.04, 0.48],
+    [0.08, 0.44],
+    [0.13, 0.23],
+    [0.22, 0.28],
+    [0.40, 0.70],
+    [0.55, 0.64],
+    [0.70, 0.34],
+    [0.82, 0.205],
+    [0.90, 0.188],
+    [0.955, 0.325],
+    [1.00, 0.348]
+  ];
+  const VASE_Y0 = -1.58, VASE_H = 1.22, VASE_GID = 8;
+
+  function vaseRadius(t) {
+    t = clamp(t, 0, 1);
+    const k = VASE_KEYS;
+    for (let i = 0; i < k.length - 1; i++) {
+      if (t <= k[i + 1][0]) {
+        const u = (t - k[i][0]) / (k[i + 1][0] - k[i][0]);
+        return lerp(k[i][1], k[i + 1][1], smooth(u));
+      }
+    }
+    return k[k.length - 1][1];
+  }
+  function vaseRadiusD(t) {
+    const dt = 0.0025;
+    return (vaseRadius(t + dt) - vaseRadius(t - dt)) / (2 * dt);
+  }
+
+  function addVase() {
+    const tSteps = 72;
+    const aSteps = 68;
+    const thick = 0.026;
+    for (let side = 0; side < 2; side++) {
+      const inner = side === 1;
+      for (let i = 0; i <= tSteps; i++) {
+        const t = i / tSteps;
+        const y = VASE_Y0 + t * VASE_H;
+        const R = vaseRadius(t) - (inner ? thick : 0);
+        const Rp = vaseRadiusD(t);
+        const b0 = 9.5 + t * 3.1;
+        const bd = 0.55;
+        for (let k = 0; k < aSteps; k++) {
+          const a = (k / aSteps) * Math.PI * 2;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const px = R * ca, pz = R * sa;
+          let nx = VASE_H * ca, ny = -Rp, nz = VASE_H * sa;
+          if (inner) { nx = -nx; ny = -ny; nz = -nz; }
+          const tint = inner ? [0.55, 0.70, 0.78] : [0.72, 0.84, 0.90];
+          addPoint(px, y, pz, nx, ny, nz, tint[0], tint[1], tint[2], b0, bd, MAT_GLASS, VASE_GID, 1);
+        }
+      }
+    }
+
+    const rimR = vaseRadius(1);
+    const rimY = VASE_Y0 + VASE_H;
+    const rimRad = 0.016;
+    for (let i = 0; i < 80; i++) {
+      const a = (i / 80) * Math.PI * 2;
+      for (let j = 0; j < 8; j++) {
+        const b = (j / 8) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const cb = Math.cos(b), sb = Math.sin(b);
+        const px = (rimR + rimRad * cb) * ca;
+        const py = rimY + rimRad * sb * 0.7;
+        const pz = (rimR + rimRad * cb) * sa;
+        const nx = cb * ca, ny = sb, nz = cb * sa;
+        addPoint(px, py, pz, nx, ny, nz, 0.88, 0.93, 1.0, 12.2, 0.5, MAT_GLASS, VASE_GID, 1);
+      }
+    }
+
+    const footR = vaseRadius(0.035);
+    const footY = VASE_Y0 + 0.02;
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      for (let j = 0; j < 6; j++) {
+        const b = (j / 6) * Math.PI;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const r = footR * (0.82 + 0.20 * Math.cos(b));
+        const px = r * ca, py = footY - 0.018 * Math.sin(b), pz = r * sa;
+        addPoint(px, py, pz, ca, 0.3, sa, 0.80, 0.88, 0.95, 9.5, 0.5, MAT_GLASS, VASE_GID, 1);
+      }
+    }
+
+    const waterY = VASE_Y0 + 0.62;
+    const waterR = vaseRadius((waterY - VASE_Y0) / VASE_H) - 0.04;
+    for (let i = 0; i < 36; i++) {
+      const rad = Math.sqrt(hash(i, 40)) * waterR;
+      const a = hash(i, 41) * Math.PI * 2;
+      const px = rad * Math.cos(a), pz = rad * Math.sin(a);
+      const edge = rad / waterR;
+      const col = lerp3([0.45, 0.62, 0.70], [0.85, 0.92, 1.0], edge * edge);
+      addPoint(px, waterY, pz, 0, 1, 0, col[0], col[1], col[2], 11.4, 0.5, MAT_WATER, VASE_GID, 1);
+    }
+    for (let i = 0; i < 70; i++) {
+      const a = (i / 70) * Math.PI * 2;
+      addPoint(waterR * Math.cos(a), waterY + 0.006, waterR * Math.sin(a), Math.cos(a), 0.4, Math.sin(a), 0.90, 0.95, 1.0, 11.5, 0.4, MAT_WATER, VASE_GID, 1);
+    }
+  }
+
+  function buildScene() {
+    N = 0;
+    groups.length = 0;
+
+    const flowers = [
+      { id:0, x: 0.00, y: 0.96, z:  0.00, s:1.12, rx:-0.16, ry: 0.25, rz: 0.06, open:0.94, pal:"crimson", t0:0.0, t1:3.0, petals:42, hero:true },
+      { id:1, x: 0.52, y: 0.74, z: -0.22, s:0.84, rx: 0.28, ry: 0.85, rz: 0.18, open:0.88, pal:"ruby",    t0:3.0, t1:4.2, petals:30, hero:false },
+      { id:2, x:-0.50, y: 0.82, z:  0.16, s:0.82, rx:-0.22, ry:-0.75, rz:-0.14, open:0.90, pal:"dusty",   t0:4.2, t1:5.4, petals:30, hero:false },
+      { id:3, x: 0.34, y: 0.50, z:  0.48, s:0.76, rx: 0.48, ry: 0.32, rz: 0.10, open:0.92, pal:"coral",   t0:5.4, t1:6.6, petals:28, hero:false },
+      { id:4, x:-0.26, y: 1.22, z: -0.34, s:0.74, rx:-0.38, ry:-0.42, rz: 0.10, open:0.82, pal:"ivory",   t0:6.6, t1:7.8, petals:28, hero:false },
+      { id:5, x:-0.46, y: 0.52, z: -0.38, s:0.78, rx: 0.34, ry:-1.15, rz:-0.18, open:0.88, pal:"fuchsia", t0:7.8, t1:9.0, petals:28, hero:false },
+      { id:6, x: 0.22, y: 1.24, z:  0.28, s:0.72, rx:-0.42, ry: 0.55, rz: 0.14, open:0.86, pal:"blush",   t0:9.0, t1:10.2, petals:28, hero:false }
+    ];
+
+    for (const fl of flowers) {
+      groups[fl.id] = { cx: fl.x, cy: fl.y, cz: fl.z, t0: fl.t0, t1: fl.t1, bloom: true };
+      addRose(fl);
+      addStemAndLeaves(fl);
+    }
+
+    const fillers = [
+      { p:[-0.18, 0.70, 0.28], len:0.26, wid:0.09, tilt:-0.7, yaw: 0.8, t0:4.6, gid:2 },
+      { p:[ 0.22, 0.68,-0.36], len:0.24, wid:0.08, tilt:-0.5, yaw:-1.2, t0:5.0, gid:1 },
+      { p:[-0.50, 0.62, 0.00], len:0.28, wid:0.10, tilt:-0.6, yaw: 2.2, t0:5.8, gid:2 },
+      { p:[ 0.50, 0.60, 0.10], len:0.25, wid:0.09, tilt:-0.65,yaw:-0.4, t0:6.2, gid:3 },
+      { p:[ 0.05, 0.88,-0.42], len:0.22, wid:0.08, tilt:-0.4, yaw: 3.0, t0:6.8, gid:4 },
+      { p:[-0.10, 0.50, 0.38], len:0.23, wid:0.08, tilt:-0.85,yaw: 0.2, t0:6.0, gid:3 },
+      { p:[ 0.38, 1.00, 0.08], len:0.20, wid:0.07, tilt:-0.5, yaw:-0.2, t0:8.2, gid:6 },
+      { p:[-0.32, 1.00, 0.18], len:0.21, wid:0.07, tilt:-0.45,yaw: 1.5, t0:7.2, gid:4 },
+      { p:[ 0.12, 0.44,-0.20], len:0.24, wid:0.08, tilt:-0.9, yaw:-2.0, t0:8.6, gid:5 },
+      { p:[-0.08, 1.28, 0.02], len:0.18, wid:0.07, tilt:-0.3, yaw: 0.6, t0:9.2, gid:6 }
+    ];
+    for (const f of fillers) addFillerLeaf(f.p, f.len, f.wid, f.tilt, f.yaw, f.t0, f.gid);
+
+    groups[VASE_GID] = { cx: 0, cy: VASE_Y0 + VASE_H * 0.5, cz: 0, t0: 9.5, t1: 12.8, bloom: false };
+    addVase();
+  }
+
+  const canvas = document.getElementById("art");
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+
+  let dpr = 1, cssW = 0, cssH = 0;
+  let COLS = 120, ROWS = 160, cellW = 4.5, cellH = 8, fontSize = 7.5, offX = 0, offY = 0;
+  let zbuf, outR, outG, outB, outL, outM;
+  let frozenTime = null;
+  let startTs = 0;
+  let autoAngle = 0;
+  let userY = 0, userX = 0;
+  let dragging = false;
+  let lastPx = 0, lastPy = 0, downPx = 0, downPy = 0, downT = 0, lastTap = 0;
+  let lastFrameT = 0;
+  let ready = false;
+
+  function allocGrid() {
+    const n = COLS * ROWS;
+    zbuf = new Float32Array(n);
+    outR = new Uint8Array(n);
+    outG = new Uint8Array(n);
+    outB = new Uint8Array(n);
+    outL = new Uint8Array(n);
+    outM = new Uint8Array(n);
+  }
+
+  function layout(w, h) {
+    cssW = w; cssH = h;
+    const targetCols = w < 700 ? 124 : 152;
+    cellW = w / targetCols;
+    fontSize = cellW / 0.58;
+    cellH = fontSize * 0.96;
+    COLS = Math.max(8, Math.floor(w / cellW));
+    ROWS = Math.max(8, Math.floor(h / cellH));
+    offX = (w - COLS * cellW) * 0.5;
+    offY = (h - ROWS * cellH) * 0.5;
+    allocGrid();
+  }
+
+  function resize() {
+    const vv = window.visualViewport;
+    const w = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
+    const h = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+    dpr = Math.min(3, window.devicePixelRatio || 1);
+    if (w === cssW && h === cssH && canvas.width === Math.round(w * dpr)) return;
+    layout(w, h);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas.style.width = w + "px";
+    canvas.style.height = h + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function cameraFor(t) {
+    const close = 1 - smoother(clamp((t - 2.8) / 6.8, 0, 1));
+    return {
+      lookY: lerp(-0.05, 0.96, close),
+      camDist: lerp(5.40, 2.58, close),
+      focalMul: 1.16,
+      tilt: BASE_TILT + userX + Math.sin(t * 0.15) * 0.02
+    };
+  }
+
+  function shade(i, nx, ny, nz, vx, vy, vz, t) {
+    const mat = MAT[i];
+    const ao = AO[i];
+    const swing = Math.sin(t * 0.35) * 0.08;
+    const key = norm3(0.48 + swing, 0.74, 0.50);
+    const fill = norm3(-0.55, 0.22, 0.32);
+    const rimD = norm3(-0.18, 0.28, -0.90);
+    const ndotk = Math.max(0, nx * key[0] + ny * key[1] + nz * key[2]);
+    const ndotf = Math.max(0, nx * fill[0] + ny * fill[1] + nz * fill[2]);
+    const ndotv = Math.abs(nx * vx + ny * vy + nz * vz);
+    const ndotr = Math.max(0, nx * rimD[0] + ny * rimD[1] + nz * rimD[2]);
+    const rxv = 2 * ndotk * (nx * key[0] + ny * key[1] + nz * key[2]);
+    const specV = clamp((key[0] * vx + key[1] * vy + key[2] * vz) * 0 + (
+      (2 * ndotk * nx - key[0]) * vx +
+      (2 * ndotk * ny - key[1]) * vy +
+      (2 * ndotk * nz - key[2]) * vz
+    ), 0, 1);
+
+    if (mat === MAT_GLASS || mat === MAT_WATER) {
+      const fres = Math.pow(1 - ndotv, 3.05);
+      const spec = Math.pow(specV, 44) * 1.25;
+      const body = Math.pow(ndotv, 1.1) * 0.045;
+      const warm = ndotk * 0.10;
+      let r = CR[i] * (body + fres * 0.70) + fres * 0.62 + spec * 1.0 + warm * 0.28;
+      let g = CG[i] * (body + fres * 0.70) + fres * 0.66 + spec * 1.0 + warm * 0.14;
+      let b = CB[i] * (body + fres * 0.70) + fres * 0.80 + spec * 1.0 + warm * 0.08;
+      const strength = fres * 1.35 + spec * 1.5 + body;
+      return { r, g, b, strength, fres, spec };
+    }
+
+    const ambient = mat === MAT_LEAF || mat === MAT_STEM ? 0.16 : 0.15;
+    const diff = ambient + ndotk * 1.20 + ndotf * 0.22;
+    const rim = Math.pow(1 - ndotv, 1.9) * ndotr * (mat === MAT_PETAL ? 0.85 : 0.48);
+    const shin = mat === MAT_CENTER ? 22 : (mat === MAT_PETAL ? 14 : 18);
+    const spec = Math.pow(specV, shin) * (mat === MAT_CENTER ? 0.55 : 0.28);
+    let r = CR[i] * diff * ao * 1.18 + rim * 0.95 + spec * 1.05 + ndotf * 0.06;
+    let g = CG[i] * diff * ao * 1.18 + rim * 0.88 + spec * 0.95 + ndotf * 0.08;
+    let b = CB[i] * diff * ao * 1.18 + rim * 1.05 + spec * 0.90 + ndotf * 0.11;
+    if (mat === MAT_PETAL) {
+      r += ndotk * 0.16 + Math.pow(ndotk, 3) * 0.18;
+      g += ndotk * 0.05 + Math.pow(ndotk, 3) * 0.08;
+      b += Math.pow(ndotk, 3) * 0.05;
+    }
+    return { r, g, b, strength: 1, fres: 0, spec: 0 };
+  }
+
+  function projectAndShade(t, rotY, cam) {
+    const nCells = COLS * ROWS;
+    zbuf.fill(INF);
+    outL.fill(0);
+    const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+    const cosX = Math.cos(cam.tilt), sinX = Math.sin(cam.tilt);
+    const lookY = cam.lookY;
+    const camDist = cam.camDist;
+    const focal = cam.focalMul * cssH;
+    const cx = COLS * 0.5, cy = ROWS * 0.5;
+    const aspect = cellH / cellW;
+
+    for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < N; i++) {
+      const mat0 = MAT[i];
+      const isGlass = mat0 === MAT_GLASS || mat0 === MAT_WATER;
+      if (pass === 0 && isGlass) continue;
+      if (pass === 1 && !isGlass) continue;
+      const a = appear(t, B0[i], BD[i]);
+      if (a <= 0.02) continue;
+      const grp = groups[GID[i]];
+      let x = X[i], y = Y[i], z = Z[i];
+      if (grp && grp.bloom) {
+        const ga = appear(t, grp.t0, grp.t1 - grp.t0);
+        const sc = 0.22 + 0.78 * ga;
+        x = grp.cx + (x - grp.cx) * sc;
+        y = grp.cy + (y - grp.cy) * sc;
+        z = grp.cz + (z - grp.cz) * sc;
+      }
+      y -= lookY;
+      const x1 = x * cosY - z * sinY;
+      const z1 = x * sinY + z * cosY;
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = y * sinX + z1 * cosX;
+      const x2 = x1;
+      const zCam = camDist - z2;
+      if (zCam < 0.35) continue;
+
+      const sx = (x2 / zCam) * focal;
+      const sy = (y2 / zCam) * focal;
+      const col = (cx + sx / cellW);
+      const row = (cy - sy / cellH);
+      const ic = col | 0;
+      const ir = row | 0;
+      if (ic < 0 || ir < 0 || ic >= COLS || ir >= ROWS) continue;
+
+      let nx = NX[i], ny = NY[i], nz = NZ[i];
+      const nx1 = nx * cosY - nz * sinY;
+      const nz1 = nx * sinY + nz * cosY;
+      const ny2 = ny * cosX - nz1 * sinX;
+      const nz2 = ny * sinX + nz1 * cosX;
+      const nx2 = nx1;
+      const vn = hypot3(nx2, ny2, nz2) || 1;
+      nx = nx2 / vn; ny = ny2 / vn; nz = nz2 / vn;
+
+      const vx = -x2, vy = -y2, vz = camDist - z2;
+      const vl = hypot3(vx, vy, vz) || 1;
+      const vxn = vx / vl, vyn = vy / vl, vzn = vz / vl;
+
+      const mat = MAT[i];
+      let ndotv = nx * vxn + ny * vyn + nz * vzn;
+      if (mat !== MAT_GLASS && mat !== MAT_WATER && ndotv < 0) {
+        nx = -nx; ny = -ny; nz = -nz;
+        ndotv = -ndotv;
+      }
+
+      const sh = shade(i, nx, ny, nz, vxn, vyn, vzn, t);
+      if (mat === MAT_GLASS || mat === MAT_WATER) {
+        if (sh.fres < 0.30 && sh.spec < 0.20 && sh.strength < 0.38) continue;
+      }
+
+      const fade = a < 1 ? a : 1;
+      let r = sh.r * fade, g = sh.g * fade, b = sh.b * fade;
+      if (r < 0.02 && g < 0.02 && b < 0.02) continue;
+
+      const idx = ir * COLS + ic;
+      if (zCam >= zbuf[idx]) continue;
+      zbuf[idx] = zCam;
+      outR[idx] = clamp(r * 255, 0, 255) | 0;
+      outG[idx] = clamp(g * 255, 0, 255) | 0;
+      outB[idx] = clamp(b * 255, 0, 255) | 0;
+      outM[idx] = mat;
+      const lum = r * 0.299 + g * 0.587 + b * 0.114;
+      outL[idx] = clamp(lum * 255, 1, 255) | 0;
+    }
+    }
+    cleanupGrid();
+  }
+
+  function neighborCount(i, src) {
+    const col = i % COLS, row = (i / COLS) | 0;
+    let count = 0, best = -1, bestZ = INF;
+    for (let k = 0; k < 4; k++) {
+      const c2 = col + (k === 0 ? -1 : k === 1 ? 1 : 0);
+      const r2 = row + (k === 2 ? -1 : k === 3 ? 1 : 0);
+      if (c2 < 0 || r2 < 0 || c2 >= COLS || r2 >= ROWS) continue;
+      const j = r2 * COLS + c2;
+      if (!src[j]) continue;
+      count++;
+      if (zbuf[j] < bestZ) { bestZ = zbuf[j]; best = j; }
+    }
+    return [count, best];
+  }
+
+  function cleanupGrid() {
+    const n = COLS * ROWS;
+    function despeckle(minKeep, skipGlass) {
+      const seen = new Uint8Array(outL);
+      for (let i = 0; i < n; i++) {
+        if (!seen[i]) continue;
+        if (skipGlass && (outM[i] === MAT_GLASS || outM[i] === MAT_WATER)) continue;
+        const c = neighborCount(i, seen)[0];
+        if (c < minKeep) { zbuf[i] = INF; outL[i] = 0; outM[i] = 0; }
+      }
+    }
+    despeckle(1, false);
+    despeckle(2, true);
+    const seen = new Uint8Array(outL);
+    for (let i = 0; i < n; i++) {
+      if (seen[i]) continue;
+      const [count, best] = neighborCount(i, seen);
+      if (count >= 2 && best >= 0 && seen[best] && outM[best] !== MAT_GLASS && outM[best] !== MAT_WATER) {
+        zbuf[i] = zbuf[best];
+        outR[i] = outR[best]; outG[i] = outG[best]; outB[i] = outB[best];
+        outL[i] = outL[best]; outM[i] = outM[best];
+      }
+    }
+    removeSmallIslands(10);
+  }
+
+  function removeSmallIslands(minSize) {
+    const n = COLS * ROWS;
+    const lab = new Int32Array(n);
+    const sizes = [0];
+    const stack = [];
+    let label = 0;
+    for (let i = 0; i < n; i++) {
+      if (!outL[i] || lab[i] || outM[i] === MAT_GLASS || outM[i] === MAT_WATER) continue;
+      label++;
+      let sz = 0;
+      stack.length = 0;
+      stack.push(i);
+      lab[i] = label;
+      while (stack.length) {
+        const p = stack.pop();
+        sz++;
+        const col = p % COLS, row = (p / COLS) | 0;
+        for (let k = 0; k < 4; k++) {
+          const c2 = col + (k === 0 ? -1 : k === 1 ? 1 : 0);
+          const r2 = row + (k === 2 ? -1 : k === 3 ? 1 : 0);
+          if (c2 < 0 || r2 < 0 || c2 >= COLS || r2 >= ROWS) continue;
+          const j = r2 * COLS + c2;
+          if (!outL[j] || lab[j]) continue;
+          if (outM[j] === MAT_GLASS || outM[j] === MAT_WATER) continue;
+          lab[j] = label;
+          stack.push(j);
+        }
+      }
+      sizes[label] = sz;
+    }
+    for (let i = 0; i < n; i++) {
+      if (lab[i] && sizes[lab[i]] < minSize) {
+        zbuf[i] = INF; outL[i] = 0; outM[i] = 0;
+      }
+    }
+  }
+
+  function drawCells() {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.font = fontSize + "px 'SF Mono', Menlo, 'JetBrains Mono', Consolas, 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    let lastK = -1;
+    const mid = cellW * 0.5;
+    const midY = cellH * 0.52;
+    for (let row = 0; row < ROWS; row++) {
+      const y = offY + row * cellH + midY;
+      const rowOff = row * COLS;
+      for (let col = 0; col < COLS; col++) {
+        const i = rowOff + col;
+        if (outL[i] === 0) continue;
+        const k = (outR[i] << 16) | (outG[i] << 8) | outB[i];
+        if (k !== lastK) {
+          ctx.fillStyle = "rgb(" + outR[i] + "," + outG[i] + "," + outB[i] + ")";
+          lastK = k;
+        }
+        const ch = WORD[(col + row * 3) % WORD_LEN];
+        ctx.fillText(outL[i] > 118 ? ch : ch.toLowerCase(), offX + col * cellW + mid, y);
+      }
+    }
+  }
+
+  function restart() {
+    startTs = performance.now();
+    autoAngle = 0;
+    userY = 0;
+    userX = 0;
+    lastFrameT = startTs;
+    frozenTime = null;
+  }
+
+  function currentTime(now) {
+    if (frozenTime !== null) return frozenTime;
+    if (!startTs) startTs = now;
+    return (now - startTs) / 1000;
+  }
+
+  function frame(now) {
+    if (!ready) { requestAnimationFrame(frame); return; }
+    resize();
+    const t = currentTime(now);
+    const dt = lastFrameT ? Math.min(0.05, (now - lastFrameT) / 1000) : 0.016;
+    lastFrameT = now;
+    let rotY;
+    if (frozenTime !== null) {
+      rotY = frozenTime * SPIN + userY + PHASE;
+    } else {
+      if (!dragging) autoAngle += SPIN * dt;
+      rotY = autoAngle + userY + PHASE;
+    }
+    const cam = cameraFor(t);
+    projectAndShade(t, rotY, cam);
+    drawCells();
+    requestAnimationFrame(frame);
+  }
+
+  function ptrPos(e) {
+    if (e.touches && e.touches.length) return [e.touches[0].clientX, e.touches[0].clientY];
+    if (e.changedTouches && e.changedTouches.length) return [e.changedTouches[0].clientX, e.changedTouches[0].clientY];
+    return [e.clientX, e.clientY];
+  }
+  function onDown(e) {
+    e.preventDefault();
+    const p = ptrPos(e);
+    dragging = true;
+    lastPx = downPx = p[0];
+    lastPy = downPy = p[1];
+    downT = performance.now();
+  }
+  function onMove(e) {
+    if (!dragging) return;
+    e.preventDefault();
+    const p = ptrPos(e);
+    userY += (p[0] - lastPx) * 0.008;
+    userX += (p[1] - lastPy) * 0.005;
+    userX = clamp(userX, -0.75, 0.75);
+    lastPx = p[0]; lastPy = p[1];
+  }
+  function onUp(e) {
+    if (!dragging) return;
+    e.preventDefault();
+    const p = ptrPos(e);
+    dragging = false;
+    const dist = Math.hypot(p[0] - downPx, p[1] - downPy);
+    const now = performance.now();
+    if (dist < 12 && now - downT < 380) {
+      if (now - lastTap < 320) {
+        restart();
+        lastTap = 0;
+      } else {
+        lastTap = now;
+      }
+    }
+  }
+
+  canvas.addEventListener("mousedown", onDown);
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+  canvas.addEventListener("touchstart", onDown, { passive: false });
+  window.addEventListener("touchmove", onMove, { passive: false });
+  window.addEventListener("touchend", onUp, { passive: false });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("resize", resize);
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", resize);
+
+  window.__setTime = function (t) { frozenTime = t; };
+  window.__ready = false;
+
+  buildScene();
+  ready = true;
+  window.__ready = true;
+  window.__pointCount = N;
+  const params = new URLSearchParams(location.search);
+  if (params.has("t")) {
+    const t = parseFloat(params.get("t"));
+    if (!isNaN(t)) frozenTime = t;
+  }
+  resize();
+  startTs = performance.now();
+  lastFrameT = startTs;
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
